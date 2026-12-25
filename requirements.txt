@@ -1,10 +1,10 @@
 # Exact versions. Dependabot proposes updates weekly, once a release is 7 days old (.github/dependabot.yml).
-ttkbootstrap==2.2.7
+ttkbootstrap==2.2.8
 # Pulled in by ttkbootstrap and matplotlib; pinned for its security fixes
 pillow==13.0.0
 matplotlib==3.11.2
 transformers==5.27.1
-torch==2.15.0
-langchain==1.6.0
-langchain-core==1.9.4
-langgraph==1.3.2
+torch==2.16.0
+langchain==1.7.0
+langchain-core==1.9.5
+langgraph==1.3.5
