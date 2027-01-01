@@ -35,13 +35,13 @@ def main():
     settings = load_app_settings()
     initial_theme_name = settings.get("theme", "litera") 
 
+    # Open with a theme that always exists: ttkbootstrap allows only one window, so a failed one can't be replaced.
+    root = ttkbs.Window(themename="litera")
     try:
-        # ttkbootstrap.Window handles its own theme setting.
-        # The themename argument directly sets the theme.
-        root = ttkbs.Window(themename=initial_theme_name)
+        root.style.theme_use(initial_theme_name)
     except tk.TclError:
         print(f"Failed to apply ttkbootstrap theme '{initial_theme_name}'. Falling back to 'litera'.")
-        root = ttkbs.Window(themename="litera") # Default fallback for ttkbootstrap
+        root.style.theme_use("litera") # Default fallback for ttkbootstrap
         settings["theme"] = "litera" # Update settings if fallback is used.
         save_app_settings(settings) # Save the updated settings with the fallback theme
 
