@@ -1,4 +1,5 @@
-from datetime import date, datetime
+import threading
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -98,6 +99,152 @@ def test_same_named_assignments_ask_which(tools, helper, manager, two_lab_report
     reply = tools[tool].invoke(args)
     assert "more than one" in reply and "due Sat Oct 3" in reply and "due Mon Oct 12" in reply
     assert manager.get_assignments() == before and not helper.data_changed
+
+
+@pytest.mark.parametrize("message, done", [
+    ("I finished the bio quiz", None),  # No class starts with a word this short for sure, so it asks
+    ("finished my geo quiz", None),
+    ("finished bio quiz", None),
+    ("I finished the quiz for bio", None),
+    ("I finished my bio class quiz", None),
+    ("bio: I finished the quiz", None),
+    ("I finished the quiz", "History"),  # Only the unfinished one can be finished now
+    ("finished quiz", "History"),
+    ("just finished my last quiz", "History"),
+    ("I finally finished the quiz today", "History"),
+    ("hey can you mark the quiz as done please", "History"),
+    ("I finished the history quiz", "History"),
+])
+def test_an_unknown_class_is_not_settled_by_what_is_unfinished(tools, helper, manager, message, done):
+    for klass in ("Biology", "History"):
+        manager.add_assignment({'name': "Quiz", 'class': klass, 'due_date': datetime(2026, 10, 3, 23, 59),
+                                'priority': "Medium", 'difficulty': 5})
+    biology, history = [a for a in manager.get_assignments() if a['name'] == "Quiz"]
+    biology['completed'] = True
+    helper.user_message = message
+    reply = tools["mark_complete"].invoke({"assignment_name": "Quiz"})
+    assert bool(history.get('completed')) == (done == "History") and ("more than one" in reply) == (done is None)
+
+
+@pytest.mark.parametrize("message, done", [
+    ("I finished the quiz for Spanish 2", None),
+    ("finished my spanish 2 quiz", None),
+    ("finished my spanish 1 quiz", "Spanish 1"),
+    ("finished my spanish quiz", "Spanish 1"),
+    ("finished my math quiz", "Math"),
+])
+def test_the_number_of_a_class_counts(tools, helper, manager, message, done):
+    for klass in ("Spanish 1", "Math"):
+        manager.add_assignment({'name': "Quiz", 'class': klass, 'due_date': datetime(2026, 10, 3, 23, 59),
+                                'priority': "Medium", 'difficulty': 5})
+    helper.user_message = message
+    reply = tools["mark_complete"].invoke({"assignment_name": "Quiz"})
+    assert [a['class'] for a in manager.get_assignments() if a.get('completed')] == ([done] if done else [])
+    if not done:
+        assert "Spanish 1" in reply and "Math" in reply  # Same name and date, so the classes tell them apart
+
+
+@pytest.mark.parametrize("classes, message, tool, args, changed", [
+    (("Math", "History"), "move the math quiz due friday to monday", "reschedule", {"new_due_date": "monday"}, None),
+    (("Math", "History"), "move the history quiz due friday to monday", "reschedule", {"new_due_date": "monday"}, 1),
+    (("Math", "History"), "move the quiz due friday to monday", "reschedule", {"new_due_date": "monday"}, 1),
+    (("Math", "History"), "make the math quiz due friday urgent", "set_priority", {"priority": "Urgent"}, None),
+    (("Math", "History"), "I finished the math quiz due friday", "mark_complete", {}, None),
+    (("AP Spanish 1", "French"), "I finished the AP Spanish 2 quiz", "mark_complete", {}, None),
+    (("AP Spanish 1", "French"), "move the AP Spanish 2 quiz to monday", "reschedule", {"new_due_date": "monday"}, None),
+    (("AP Spanish 1", "French"), "I finished the AP Spanish 1 quiz", "mark_complete", {}, 0),
+    (("AP Spanish 1", "AP French"), "I finished the AP Spanish quiz", "mark_complete", {}, 0),
+    (("AP Chemistry", "Biology"), "I finished the AP bio quiz", "mark_complete", {}, None),
+    (("AP Chemistry", "Biology"), "I finished the quiz for AP bio", "mark_complete", {}, None),
+    (("AP Chemistry", "Biology"), "I finished the quiz for AP chem", "mark_complete", {}, 0),
+    (("AP Chemistry", "Biology"), "move the AP bio quiz to monday", "reschedule", {"new_due_date": "monday"}, None),
+    (("AP History", "Biology"), "mark the quiz for AP bio as done", "mark_complete", {}, None),
+    (("AP History", "Biology"), "push the quiz for AP bio back to monday", "reschedule", {"new_due_date": "monday"}, None),
+    (("AP History", "Biology"), "mark the quiz for AP history as done", "mark_complete", {}, 0),
+    (("AP History", "Biology"), "I finished the quiz for biology because it was short", "mark_complete", {}, None),
+    (("AP History", "Chemistry"), "I finished the AP Physics 2 quiz", "mark_complete", {}, None),
+    (("Math 101", "Math 102"), "I finished the Math101 quiz", "mark_complete", {}, 0),
+    (("Math 101", "Math 102"), "I finished the math-102 quiz", "mark_complete", {}, 1),
+    (("Math 101", "Math 102"), "I finished the math103 quiz", "mark_complete", {}, None),
+    (("Math", "Biology"), "move the math quiz, due friday, to monday", "reschedule", {"new_due_date": "monday"}, None),
+    (("Math", "Biology"), "move the math quiz, due tomorrow, to monday", "reschedule", {"new_due_date": "monday"}, 0),
+    (("History", "Math"), "move the Spanish 2 quiz due tomorrow to friday", "reschedule", {"new_due_date": "friday"}, None),
+    (("History", "Math"), "move the history quiz due tomorrow to next friday", "reschedule", {"new_due_date": "next friday"}, 0),
+    (("Math", "History"), "I finished the biology quiz due tomorrow", "mark_complete", {}, None),
+    (("Math", "History"), "I finished the quiz due tomorrow for biology", "mark_complete", {}, None),
+    (("Math", "History"), "I finished the quiz due tomorrow, the biology one", "mark_complete", {}, None),
+    (("Math", "History"), "push the quiz due tomorrow for biology to monday", "reschedule", {"new_due_date": "monday"}, None),
+    (("Math", "History"), "push the quiz due tomorrow for math to monday", "reschedule", {"new_due_date": "monday"}, 0),
+    (("Math", "History"), "I finished the quiz due tomorrow", "mark_complete", {}, 0),
+    (("Math", "History"), "I finished the quiz \u2014 History", "mark_complete", {}, 1),
+    (("Math", "History"), "I finished the quiz - biology", "mark_complete", {}, None),
+    (("Math", "History"), "history: I finished the quiz", "mark_complete", {}, 1),
+    (("Math", "History"), "delete the quiz. AP history", "delete_assignment", {}, None),
+    (("Art History", "Art"), "I finished the Art quiz due tomorrow", "mark_complete", {}, None),
+    (("Art History", "Art"), "I finished the Art history quiz due tomorrow", "mark_complete", {}, 0),
+    (("Art History", "Art"), "I finished the Art quiz due friday", "mark_complete", {}, 1),
+    (("Math", "History"), "move the biology quiz due friday to monday", "reschedule", {"new_due_date": "monday"}, None),
+    (("Math", "History"), "push math quiz to monday", "reschedule", {"new_due_date": "monday"}, 0),
+    (("Math", "History"), "can you push the quiz for history class to monday please", "reschedule", {"new_due_date": "monday"}, 1),
+    (("Math", "History"), "change the math quiz from high to low priority", "set_priority", {"priority": "Low"}, 0),
+    (("Math", "History"), "I finished the history quiz because it was really short", "mark_complete", {}, None),
+])
+def test_a_description_that_contradicts_itself_asks(tools, helper, manager, classes, message, tool, args, changed):
+    for klass, day in zip(classes, (1, 2)):  # Thursday and Friday
+        manager.add_assignment({'name': "Quiz", 'class': klass, 'due_date': datetime(2026, 10, day, 23, 59),
+                                'priority': "Medium", 'difficulty': 5})
+    before = [dict(a) for a in manager.get_assignments() if a['name'] == "Quiz"]
+    helper.user_message = message
+    reply = tools[tool].invoke({"assignment_name": "Quiz", **args})
+    after = [a for a in manager.get_assignments() if a['name'] == "Quiz"]
+    assert [i for i in range(2) if after[i] != before[i]] == ([] if changed is None else [changed])
+    assert ("more than one" in reply) == (changed is None)
+
+
+def test_delete_confirmation_names_the_class_when_the_rest_is_the_same(tools, helper, manager):
+    for klass in ("Math", "History"):
+        manager.add_assignment({'name': "Quiz", 'class': klass, 'due_date': datetime(2026, 10, 2, 23, 59),
+                                'priority': "Medium", 'difficulty': 5})
+    helper.user_message = "delete the math quiz"
+    assert "Delete 'Quiz' for Math (due Fri Oct 2)?" in tools["delete_assignment"].invoke({"assignment_name": "Quiz"})
+
+
+@pytest.mark.parametrize("message", ["I finished the science project but I haven't finished the conclusion",
+                                     "finished the science project, but the last part isn't done",
+                                     "I haven't finished the science project, but I finished the science project outline",
+                                     "I finished the science project outline but haven't finished the science project"])
+def test_a_part_that_is_not_done_keeps_the_rest_open(tools, helper, manager, message):
+    helper.user_message = message
+    tools["mark_complete"].invoke({"assignment_name": "Science project"})
+    assert not by_name(manager, "Science project")['completed']
+
+
+@pytest.mark.parametrize("tool", ["mark_complete", "mark_incomplete"])
+@pytest.mark.parametrize("message", ["I haven't finished the essay, but I finished the English essay outline",
+                                     "I finished the English essay outline, but I haven't finished the essay"])
+def test_the_class_does_not_outweigh_not_done(tools, helper, manager, tool, message):
+    manager.add_assignment({'name': "Essay", 'class': "English", 'due_date': datetime(2026, 10, 3, 23, 59),
+                            'priority': "Medium", 'difficulty': 5})
+    helper.user_message = message
+    tools[tool].invoke({"assignment_name": "Essay"})
+    assert not by_name(manager, "Essay")['completed']
+
+
+def test_the_reply_says_which_of_two_with_the_same_name(tools, helper, manager):
+    for klass, day in (("Math", 2), ("History", 3)):
+        manager.add_assignment({'name': "Quiz", 'class': klass, 'due_date': datetime(2026, 10, day, 23, 59),
+                                'priority': "Medium", 'difficulty': 5})
+    next(a for a in manager.get_assignments() if a['class'] == "Math" and a['name'] == "Quiz")['completed'] = True
+    helper.user_message = "I finished the quiz"
+    assert tools["mark_complete"].invoke({"assignment_name": "Quiz"}) == "Marked 'Quiz' for History (due Sat Oct 3) as done."
+
+
+def test_text_that_looks_like_a_placeholder(tools, helper, manager):
+    helper.user_message = "mark name_999_ done"
+    tools["mark_complete"].invoke({"assignment_name": "name_999_"})
+    helper.user_message = "mark name_0_ done"
+    tools["mark_complete"].invoke({"assignment_name": "name_0_"})
+    assert not any(a.get('completed') for a in manager.get_assignments())
 
 
 def test_rename_to_a_shared_name_is_refused(tools, helper, manager, two_lab_reports):
@@ -516,3 +663,316 @@ def test_already_done_is_not_a_change(tools, helper, manager):
     helper.data_changed = False
     assert tools["mark_complete"].invoke({"assignment_name": "Science project"}) == "'Science project' is already marked as done."
     assert not helper.data_changed
+
+@pytest.mark.parametrize("message, model_date, expected", [
+    ("move hw #1 to the day after tomorrow", "the day after tomorrow", datetime(2026, 10, 2, 23, 59)),
+    ("move hw #1 to dec 25, 2027", "dec 25, 2027", datetime(2027, 12, 25, 23, 59)),
+    ("move hw #1 to the 5th of march", "the 5th of march", datetime(2027, 3, 5, 23, 59)),
+    ("they moved hw #1 today, it's due in four weeks", "in four weeks", datetime(2026, 10, 28, 23, 59)),
+])
+def test_whole_date_phrase_is_saved(tools, helper, manager, message, model_date, expected):
+    helper.user_message = message
+    tools["reschedule"].invoke({"assignment_name": "hw #1", "new_due_date": model_date})
+    assert by_name(manager, "hw #1")['due_date'] == expected
+
+
+def test_date_that_is_not_understood_changes_nothing(tools, helper, manager):
+    helper.user_message = "move hw #1 to a month from today"
+    assert "couldn't understand" in tools["reschedule"].invoke({"assignment_name": "hw #1", "new_due_date": "a month from today"})
+    assert by_name(manager, "hw #1")['due_date'] == datetime(2026, 10, 1, 23, 59)
+
+
+def test_difficulty_rating_never_becomes_the_due_date(tools, helper, manager):
+    helper.user_message = "add a lab report for Science, difficulty 8/10"
+    assert "couldn't understand the date" in tools["add_assignment"].invoke(
+        {"name": "Lab report", "class_name": "Science", "due_date": "", "difficulty": 8})
+    assert len(manager.get_assignments()) == 4
+
+
+@pytest.mark.parametrize("said, changed", [
+    ("Problem Set 5", False), ("problem set 45", False), ("set 5", False),
+    ("Problem Set 4", True), ("problm set 4", True), ("the problem set", True),
+])
+def test_a_different_number_is_a_different_assignment(tools, helper, manager, said, changed):
+    manager.add_assignment({'name': "Problem Set 4", 'class': "Calculus", 'due_date': datetime(2026, 10, 6, 23, 59),
+                            'priority': "Medium", 'difficulty': 5})
+    helper.user_message = f"I finished {said}"
+    reply = tools["mark_complete"].invoke({"assignment_name": said})
+    assert by_name(manager, "Problem Set 4")['completed'] is changed
+    assert ("couldn't find" in reply) is not changed
+
+
+@pytest.mark.parametrize("message, completed", [
+    ("I have not completed the science project", False),
+    ("I did not finish the science project", False),
+    ("I haven't actually submitted the science project", False),
+    ("the science project isn't completed", False),
+    ("I have completed the science project", True),
+])
+def test_not_completed_never_marks_done(tools, helper, manager, message, completed):
+    manager.set_completion(by_name(manager, "Science project")['id'], not completed)
+    helper.user_message = message
+    tools["mark_complete" if completed else "mark_incomplete"].invoke({"assignment_name": "Science project"})
+    assert by_name(manager, "Science project")['completed'] is completed
+
+
+@pytest.mark.parametrize("message", [
+    "I finished the science project but I haven't finished hw #1",
+    "I haven't finished hw #1, but the science project is done",
+    "finished the science project but still need to do hw #1",
+    "I finished the science project and still need to finish hw #1",
+])
+def test_finished_and_unfinished_in_one_message(tools, helper, manager, message):
+    manager.set_completion(by_name(manager, "hw #1")['id'], True)
+    helper.user_message = message
+    assert tools["mark_complete"].invoke({"assignment_name": "Science project"}) == "Marked 'Science project' as done."
+    assert tools["mark_incomplete"].invoke({"assignment_name": "hw #1"}) == "Marked 'hw #1' as not done."
+
+
+@pytest.mark.parametrize("message", ["the science project, I didn't finish it", "I thought I finished it, but I still need to do the science project"])
+def test_not_done_still_wins_when_only_one_assignment_is_named(tools, helper, manager, message):
+    manager.set_completion(by_name(manager, "Science project")['id'], True)
+    helper.user_message = message
+    tools["mark_complete"].invoke({"assignment_name": "Science project"})
+    assert not by_name(manager, "Science project")['completed']
+
+
+@pytest.mark.parametrize("message, shown, hidden", [
+    ("what's due friday?", ["due Fri Oct 2:", "Science project"], ["hw #1", "Essay draft"]),
+    ("what's due oct 5", ["due Mon Oct 5:", "Essay draft"], ["hw #1", "Science project"]),
+    ("what's due next week?", ["due next week:", "Essay draft", "Essay final"], ["hw #1", "Science project"]),
+    # Nothing that day: says so, and shows the rest
+    ("what's due oct 20", ["nothing due Tue Oct 20", "hw #1", "Science project", "Essay draft", "Essay final"], []),
+    # Not about a single day
+    ("what do I need to finish before oct 5", ["hw #1", "Science project"], ["nothing due"]),
+])
+def test_listing_filters_by_the_day_asked_about(tools, helper, message, shown, hidden):
+    helper.user_message = message
+    listing = tools["list_assignments"].invoke({})
+    assert listing.startswith("Here's what you have")
+    for text in shown:
+        assert text in listing
+    for text in hidden:
+        assert text not in listing
+
+
+def test_a_finished_assignment_does_not_block_a_new_one_with_the_same_name(tools, helper, manager):
+    helper.user_message = "add a science project due friday"
+    args = {"name": "Science project", "class_name": "Science", "due_date": "friday"}
+    assert "already have" in tools["add_assignment"].invoke(args)
+    manager.set_completion(by_name(manager, "Science project")['id'], True)
+    assert tools["add_assignment"].invoke(args).startswith("Added")
+    assert [a['completed'] for a in manager.get_assignments() if a['name'] == "Science project"] == [True, False]
+
+
+def test_rename_and_class_never_use_a_value_the_user_did_not_say(tools, helper, manager):
+    helper.user_message = "rename the science project"
+    assert tools["rename_assignment"].invoke({"assignment_name": "Science project", "new_name": "Volcano report"}) \
+        == "What should I rename 'Science project' to?"
+    helper.user_message = "change the class of the science project"
+    assert tools["change_class"].invoke({"assignment_name": "Science project", "new_class": "Physics"}) \
+        == "Which class should 'Science project' be in?"
+    assert by_name(manager, "Science project")['class'] == "Science" and not helper.data_changed
+
+
+def test_delete_is_confirmed_again_if_the_assignment_changed(tools, helper, manager):
+    helper.user_message = "delete the science project"
+    tools["delete_assignment"].invoke({"assignment_name": "Science project"})
+    # Edited in the Assignments tab before answering
+    manager.update_assignment({'id': by_name(manager, "Science project")['id'], 'name': "Science fair"})
+    reply, changed = helper.confirm_pending("yes")
+    assert "changed" in reply and "Science fair" in reply and not changed
+    assert by_name(manager, "Science fair")
+    assert helper.confirm_pending("yes") == ("Deleted 'Science fair'.", True)
+
+
+@pytest.mark.parametrize("reply", ["yes, delete it", "yes delete it please", "yeah, go ahead", "Yes!"])
+def test_longer_clear_yes_deletes(tools, helper, manager, reply):
+    helper.user_message = "delete the science project"
+    tools["delete_assignment"].invoke({"assignment_name": "Science project"})
+    assert helper.confirm_pending(reply) == ("Deleted 'Science project'.", True)
+
+
+@pytest.mark.parametrize("reply", ["yes, but not that one", "yes or no?", "delete it tomorrow"])
+def test_unclear_yes_does_not_delete(tools, helper, manager, reply):
+    helper.user_message = "delete the science project"
+    tools["delete_assignment"].invoke({"assignment_name": "Science project"})
+    assert helper.confirm_pending(reply) is None
+    assert len(manager.get_assignments()) == 4
+
+@pytest.mark.parametrize("message, model_new_name, expected", [
+    # The model shortened what the user said
+    ("rename the science project to final science report", "final", "final science report"),
+    ("rename the science project to final science report", "report", "final science report"),
+    ("rename the science project to final science report and mark it done", "final", "final science report"),
+    # The model left out words that aren't part of the name
+    ("rename the science project to volcano report and mark it done", "volcano report", "volcano report"),
+    ("rename the science project to volcano report please", "volcano report", "volcano report"),
+    ("rename the science project to volcano report by friday", "volcano report", "volcano report"),
+    ("rename the science project to research and writing", "Research and Writing", "Research and Writing"),
+    ("rename the science project to be volcano report", "volcano report", "volcano report"),
+])
+def test_shortened_new_name_is_completed(tools, helper, manager, message, model_new_name, expected):
+    helper.user_message = message
+    reply = tools["rename_assignment"].invoke({"assignment_name": "Science project", "new_name": model_new_name})
+    assert reply == f"Renamed 'Science project' to '{expected}'."
+
+
+def test_name_with_to_in_it_keeps_the_models_new_name(tools, helper, manager):
+    manager.add_assignment({'name': "Intro to python", 'class': "CS", 'due_date': datetime(2026, 10, 6, 23, 59),
+                            'priority': "Medium", 'difficulty': 5})
+    helper.user_message = "rename intro to python to python basics"
+    assert tools["rename_assignment"].invoke({"assignment_name": "Intro to python", "new_name": "python basics"}) \
+        == "Renamed 'Intro to python' to 'python basics'."
+
+
+def test_shortened_new_class_is_completed(tools, helper, manager):
+    helper.user_message = "move the science project to the earth science class"
+    assert tools["change_class"].invoke({"assignment_name": "Science project", "new_class": "earth"}) \
+        == "Moved 'Science project' to the earth science class."
+
+
+
+@pytest.mark.parametrize("edited", [False, True])
+def test_edit_made_while_the_delete_runs_is_not_lost(tools, helper, manager, monkeypatch, edited):
+    """The Assignments tab can save an edit on another thread after the "yes" is checked but before the delete."""
+    helper.user_message = "delete the science project"
+    tools["delete_assignment"].invoke({"assignment_name": "Science project"})
+    project = by_name(manager, "Science project")
+    real_delete = manager.delete_assignment
+    edits, threads = [], []
+
+    def delete_during_an_edit(assignment_id):
+        if edited:
+            threads.append(threading.Thread(target=lambda: edits.append(
+                manager.update_assignment({'id': project['id'], 'difficulty': 9})[0])))
+            threads[0].start()
+            threads[0].join(0.5)
+        return real_delete(assignment_id)
+    monkeypatch.setattr(manager, "delete_assignment", delete_during_an_edit)
+    helper.confirm_pending("yes")
+    for thread in threads:
+        thread.join()
+    # An edit is either refused because the assignment is already gone, or the assignment is kept
+    assert project not in manager.get_assignments() or edited
+    assert edits != [True] or project in manager.get_assignments()
+
+
+def test_nothing_is_deleted_if_one_of_two_changed(tools, helper, manager):
+    helper.user_message = "delete the science project and hw #1"
+    for name in ("Science project", "hw #1"):
+        tools["delete_assignment"].invoke({"assignment_name": name})
+    manager.update_assignment({'id': by_name(manager, "hw #1")['id'], 'difficulty': 9})
+    reply, changed = helper.confirm_pending("yes")
+    assert "changed since I asked" in reply and not changed and len(manager.get_assignments()) == 4
+    assert helper.confirm_pending("yes")[1] and len(manager.get_assignments()) == 2
+
+
+@pytest.mark.parametrize("stored, message, model_name, found", [
+    ("Problem Set 4", "I finished Problem Set 5", "Problem Set 4", False),
+    ("Problem Set 4", "I finished set 5", "Problem Set 4", False),
+    ("Problem Set 4", "I finished Problem Set 5, it was due 10/4", "Problem Set 4", False),
+    ("Problem Set", "I finished Problem Set 5", "Problem Set 5", False),
+    ("Problem Set", "I finished Problem Set 5", "Problem Set", False),
+    ("Problem Set 4", "I finished Problem Set 4", "Problem Set 4", True),
+    ("Problem Set 4", "I finished problem set #4", "Problem Set 4", True),
+    ("Problem Set 4", "I finished problem sets 3 and 4", "Problem Set 4", True),
+    ("Problem Set 4", "I finished the problem set", "Problem Set 4", True),
+    ("Problem Set", "I finished the problem set 2 days ago", "Problem Set", True),
+    ("Problem Set", "problem set 100% done", "Problem Set", True),
+    ("Problem Set", "I finished the problem set", "Problem Set", True),
+])
+def test_number_the_user_said_beats_the_models_choice(tools, helper, manager, stored, message, model_name, found):
+    manager.add_assignment({'name': stored, 'class': "Calculus", 'due_date': datetime(2026, 10, 6, 23, 59),
+                            'priority': "Medium", 'difficulty': 5})
+    helper.user_message = message
+    reply = tools["mark_complete"].invoke({"assignment_name": model_name})
+    assert by_name(manager, stored)['completed'] is found
+    assert ("couldn't find" in reply) is not found
+
+
+def test_wrong_number_from_the_model_is_corrected(tools, helper, manager):
+    for name in ("Problem Set 4", "Calc Problem Set 5"):
+        manager.add_assignment({'name': name, 'class': "Calculus", 'due_date': datetime(2026, 10, 6, 23, 59),
+                                'priority': "Medium", 'difficulty': 5})
+    helper.user_message = "I finished problem set 5"
+    tools["mark_complete"].invoke({"assignment_name": "Problem Set 4"})
+    assert by_name(manager, "Calc Problem Set 5")['completed'] and not by_name(manager, "Problem Set 4")['completed']
+
+
+def test_numbers_do_not_get_in_the_way_of_other_changes(tools, helper, manager):
+    manager.add_assignment({'name': "Problem Set", 'class': "Calculus", 'due_date': datetime(2026, 10, 6, 23, 59),
+                            'priority': "Medium", 'difficulty': 5})
+    helper.user_message = "rename problem set to problem set 5"
+    assert "Renamed" in tools["rename_assignment"].invoke({"assignment_name": "Problem Set", "new_name": "problem set 5"})
+    helper.user_message = "rename problem set 5 to problem set 6"
+    assert "Renamed" in tools["rename_assignment"].invoke({"assignment_name": "problem set 5", "new_name": "problem set 6"})
+    helper.user_message = "move problem set 6 to 10/12"
+    assert "Mon Oct 12" in tools["reschedule"].invoke({"assignment_name": "problem set 6", "new_due_date": "10/12"})
+
+
+@pytest.mark.parametrize("done, message, expected", [
+    ("Art", "I finished the Art quiz", "already marked"), ("Art", "I finished the Art History quiz", "Art History"),
+    ("Art History", "I finished the Art quiz", "for Art (due"),
+])
+def test_exact_class_comes_before_a_longer_one(tools, helper, manager, done, message, expected):
+    for class_name in ("Art", "Art History"):
+        manager.add_assignment({"name": "Quiz", "class": class_name, "due_date": datetime(2026, 10, 2, 23, 59),
+                                "priority": "Medium", "difficulty": 5})
+    manager.set_completion(next(a['id'] for a in manager.get_assignments() if a.get('class') == done), True)
+    helper.user_message = message
+    assert expected in tools["mark_complete"].invoke({"assignment_name": "Quiz"})
+
+
+@pytest.mark.parametrize("message", [
+    "I still need feedback on the science project", "I still have questions about the science project",
+    "I still need to print the science project",
+])
+def test_something_left_to_do_never_reopens_a_finished_one(tools, helper, manager, message):
+    manager.set_completion(by_name(manager, "Science project")['id'], True)
+    helper.user_message = message
+    tools["mark_incomplete"].invoke({"assignment_name": "Science project"})
+    assert by_name(manager, "Science project")['completed']
+
+
+@pytest.mark.parametrize("tool", ["mark_complete", "mark_incomplete"])
+@pytest.mark.parametrize("message, completed", [
+    ("I thought I finished the science project, but I haven't actually finished it", False),
+    ("I said I finished the science project but it's not done", False),
+    ("I finished the science project but still need to do the essay draft, I haven't finished it", True),
+    ("I finished the science project and it took all day", True),
+    ("I haven't finished the science project but I will finish it tomorrow", False),
+    ("mark the science project done, but I still need feedback on it", True),
+    ("I finished the science project but I still need to print it", True),
+    ("the science project is done but I still have questions about it", True),
+    ("I thought I finished the science project, but I still need to finish it", False),
+    ("I said I finished the science project but I still have to do it", False),
+    ("I finished the science project but I'm still working on it", False),
+])
+def test_correction_about_the_same_assignment(tools, helper, manager, tool, message, completed):
+    manager.set_completion(by_name(manager, "Science project")['id'], not completed)
+    helper.user_message = message
+    tools[tool].invoke({"assignment_name": "Science project"})
+    assert by_name(manager, "Science project")['completed'] is completed
+
+
+@pytest.mark.parametrize("message, day", [
+    ("what's due a week from tomorrow?", 8), ("what's due two days after today?", 2),
+    ("what's due the day after tomorrow?", 2), ("what's due tomorrow?", 1), ("what's due today?", 0),
+])
+def test_listing_uses_the_whole_date_phrase(tools, helper, manager, message, day):
+    for offset in range(10):
+        manager.add_assignment({'name': f"Reading {offset}", 'class': "History", 'priority': "Medium", 'difficulty': 5,
+                                'due_date': datetime(2026, 9, 30, 23, 59) + timedelta(days=offset)})
+    helper.user_message = message
+    reply = tools["list_assignments"].invoke({})
+    assert [offset for offset in range(10) if f"Reading {offset} " in reply] == [day]
+
+
+@pytest.mark.parametrize("message, added", [
+    ("add a lab for Science, difficulty 8/10", False), ("add a lab for Science due 8/10", True),
+])
+def test_difficulty_rating_given_as_the_date_by_the_model(tools, helper, manager, message, added):
+    helper.user_message = message
+    tools["add_assignment"].invoke({"name": "Lab", "class_name": "Science", "due_date": "8/10", "difficulty": 8})
+    assert (len(manager.get_assignments()) == 5) is added

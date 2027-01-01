@@ -34,8 +34,11 @@ class ChatHistoryDialog(tk.Toplevel):
                     log_data = json.load(f)
                     if isinstance(log_data, list):
                         for entry in log_data:
-                            sessions[entry.get("session_id", "Unknown Session")].append(entry)
-            except (json.JSONDecodeError, IOError) as e:
+                            if not isinstance(entry, dict):
+                                continue # Damaged entry; still show the rest
+                            session_id = entry.get("session_id")
+                            sessions[session_id if isinstance(session_id, str) else "Unknown Session"].append(entry)
+            except (ValueError, OSError) as e:  # Bad JSON, bad encoding, or a file that can't be read
                 print(f"Error loading chat history: {e}")
                 # Display error inside the dialog if it's already created
         return sessions
@@ -81,7 +84,7 @@ class ChatHistoryDialog(tk.Toplevel):
             for entry in messages:
                 user, bot, time_str = entry.get("user_input",""), entry.get("bot_response",""), entry.get("timestamp","")
                 try: time_disp = datetime.fromisoformat(time_str).strftime('%H:%M:%S')
-                except ValueError: time_disp = "N/A"
+                except (ValueError, TypeError): time_disp = "N/A"
                 if self.messages_display.index('end-1c')!="1.0": self.messages_display.insert(tk.END, "\n")
                 self.messages_display.insert(tk.END, f"[{time_disp}] You: ", "user_sender_hist")
                 self.messages_display.insert(tk.END, f"{user}\n", "user_content_hist")
@@ -126,7 +129,7 @@ class ChatHistoryDialog(tk.Toplevel):
         if select_bg is None: select_bg = default_select_bg
         
         # Simple contrast for selected text on primary background
-        try: r,g,b = self.app_instance.root.winfo_rgb(select_bg); brightness = (r*299+g*587+b*114)/1000/255
+        try: r,g,b = self.app_instance.root.winfo_rgb(select_bg); brightness = (r*299+g*587+b*114)/1000/65535 # Tk's color values are 16-bit
         except (tk.TclError, ValueError): brightness = 0.4 # Assume dark if can't parse
         select_fg = 'white' if brightness < 0.6 else 'black'
 

@@ -164,3 +164,91 @@ def test_failed_update_save_leaves_record_unchanged(manager, data_handler, monke
 def test_save_leaves_no_temp_file(data_handler, tmp_path):
     data_handler.save_assignments([make_assignment(id=1, due_date=datetime.now() + timedelta(days=1))])
     assert sorted(p.name for p in tmp_path.iterdir()) == ['assignments.json']
+
+@pytest.mark.parametrize("due_date, expected", [
+    ("2027-01-15", datetime(2027, 1, 15, 23, 59)),  # Date only
+    ("15 January 2027", "15 January 2027"),  # Not understood: kept as it is
+])
+def test_due_date_in_another_format_survives_the_next_save(tmp_path, due_date, expected):
+    assignments_file = tmp_path / 'assignments.json'
+    assignments_file.write_text(json.dumps([{'id': 1, 'name': "Old", 'due_date': due_date, 'date_added': "last week"}]))
+    manager = AssignmentManager(DataHandler(data_dir=tmp_path))
+    assert manager.get_assignment_by_id(1)['due_date'] == expected
+    assert manager.add_assignment(make_assignment())[0]
+    saved = json.loads(assignments_file.read_text())[0]
+    assert saved['due_date'].startswith(due_date) and saved['date_added'] == "last week"
+
+
+def test_a_very_long_id_does_not_stop_the_app_from_starting(tmp_path):
+    (tmp_path / 'assignments.json').write_text(json.dumps([{'id': "9" * 5000, 'name': "Essay"}]))
+    assert AssignmentManager(DataHandler(data_dir=tmp_path)).get_assignments()[0]['name'] == "Essay"
+
+
+def test_new_ids_do_not_collide_with_ids_stored_as_text(tmp_path):
+    (tmp_path / 'assignments.json').write_text(json.dumps([{'id': "1", 'name': "Old"}]))
+    manager = AssignmentManager(DataHandler(data_dir=tmp_path))
+    assert manager.add_assignment(make_assignment()) == (True, 2)
+
+
+@pytest.mark.parametrize("records, problem", [
+    ([{'id': 1, 'name': "Essay"}, {'id': "1", 'name': "Lab"}], "same id"),
+    ([{'id': 1, 'name': None}], "name"),
+])
+def test_records_the_app_cannot_show_are_protected_like_a_bad_file(tmp_path, records, problem):
+    assignments_file = tmp_path / 'assignments.json'
+    assignments_file.write_text(json.dumps(records))
+    handler = DataHandler(data_dir=tmp_path)
+    manager = AssignmentManager(handler)
+    assert problem in handler.load_error
+    assert not manager.add_assignment(make_assignment())[0]
+    assert json.loads(assignments_file.read_text()) == records
+
+
+@pytest.mark.parametrize("field, value", [("priority", "High"), ("class", "English"), ("completed", True), ("name", "Essay")])
+def test_edit_adds_a_field_the_record_did_not_have(tmp_path, field, value):
+    (tmp_path / 'assignments.json').write_text(json.dumps([{'id': 1}]))
+    handler = DataHandler(data_dir=tmp_path)
+    manager = AssignmentManager(handler)
+    assert manager.update_assignment({'id': 1, field: value, 'no_such_field': 1})[0]
+    assert handler.load_assignments() == [{'id': 1, 'name': "Untitled assignment"} | {field: value}]
+
+
+def test_records_without_an_id_get_one(tmp_path):
+    (tmp_path / 'assignments.json').write_text(json.dumps([{'name': "Essay"}, {'id': 4, 'name': "Lab"}, {'id': None, 'name': "Quiz"}]))
+    manager = AssignmentManager(DataHandler(data_dir=tmp_path))
+    assert [a['id'] for a in manager.get_assignments()] == [5, 4, 6]
+    assert manager.set_completion(5, True)[0]
+    assert [a['id'] for a in AssignmentManager(DataHandler(data_dir=tmp_path)).get_assignments()] == [5, 4, 6]
+
+
+@pytest.mark.parametrize("field, value", [("priority", []), ("class", 7), ("difficulty", "hard"), ("difficulty", {}), ("completed", "maybe")])
+def test_values_of_the_wrong_kind_are_protected_like_a_bad_file(tmp_path, field, value):
+    records = [{'id': 1, 'name': "Essay", field: value}]
+    (tmp_path / 'assignments.json').write_text(json.dumps(records))
+    handler = DataHandler(data_dir=tmp_path)
+    assert AssignmentManager(handler).get_assignments() == []
+    assert field in handler.load_error and not handler.save_assignments([])
+    assert json.loads((tmp_path / 'assignments.json').read_text()) == records
+
+
+@pytest.mark.parametrize("field, value, expected", [
+    ("completed", "false", False), ("completed", "True", True), ("completed", True, True), ("completed", None, None),
+    ("difficulty", "7", 7), ("difficulty", None, None), ("priority", None, None),
+])
+def test_values_saved_as_text_are_converted(tmp_path, field, value, expected):
+    (tmp_path / 'assignments.json').write_text(json.dumps([{'id': 1, 'name': "Essay", field: value}]))
+    handler = DataHandler(data_dir=tmp_path)
+    assert handler.load_assignments()[0][field] is expected or expected == 7
+    assert handler.load_error is None
+
+
+def test_null_and_missing_values_become_usable(tmp_path):
+    records = [{'id': 1, 'class': "Math", 'completed': None, 'difficulty': None, 'priority': None}, {'id': 2, 'name': "Essay", 'class': None}]
+    assignments_file = tmp_path / 'assignments.json'
+    assignments_file.write_text(json.dumps(records))
+    handler = DataHandler(data_dir=tmp_path)
+    manager = AssignmentManager(handler)
+    # Without the field, every tab uses its usual default
+    assert manager.get_assignments() == [{'id': 1, 'class': "Math", 'name': "Untitled assignment"}, {'id': 2, 'name': "Essay"}]
+    assert handler.load_error is None and json.loads(assignments_file.read_text()) == records  # Opening it changes nothing
+    assert manager.set_completion(1, True)[0]

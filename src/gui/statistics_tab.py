@@ -129,7 +129,6 @@ class StatisticsTab(ttk.Frame):
             # Fallback if app or settings are not ready (should not happen ideally)
             print("Warning: StatisticsTab could not access app_instance for initial theme setup.")
             self.on_theme_changed(False) # Assume light theme as default
-        self.refresh_charts() # Now refresh with initial theme
 
     def get_assignments(self):
         """Fetches assignments from the data source."""
@@ -198,8 +197,7 @@ class StatisticsTab(ttk.Frame):
             self.charts_container_frame.configure(style='TFrame')
 
 
-        if self.canvas:
-            self.canvas.draw_idle() # Redraw with new styles
+        self.refresh_charts() # Redraw, since the pie chart and legend text keep the colors they were drawn with
 
     def refresh_charts(self):
         """Clears and redraws all charts with current assignment data, or shows 'no data' message."""
@@ -211,14 +209,15 @@ class StatisticsTab(ttk.Frame):
 
         if not current_assignments:
             self.canvas_widget.pack_forget() # Hide canvas
-            if not self.no_data_label.winfo_ismapped(): # Show "no data" label if not already visible
+            # winfo_manager says whether it's packed; winfo_ismapped is also false while another tab is open
+            if not self.no_data_label.winfo_manager():
                  self.no_data_label.pack(pady=20, padx=20, anchor='center', expand=True, fill='both')
             return
         
         # Data exists, ensure canvas is visible and "no data" label is hidden
-        if self.no_data_label.winfo_ismapped():
+        if self.no_data_label.winfo_manager():
             self.no_data_label.pack_forget()
-        if not self.canvas_widget.winfo_ismapped():
+        if not self.canvas_widget.winfo_manager():
             # Apply theme settings to the canvas widget's parent as well for consistency
             if self.app_instance:
                 is_dark = self.app_instance.is_dark_theme()

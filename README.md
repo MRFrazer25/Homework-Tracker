@@ -40,12 +40,13 @@ Everything runs **locally** on your machine with no API keys or cloud calls; an 
 *   **Model**: [IBM Granite 4.0 1B](https://huggingface.co/ibm-granite/granite-4.0-1b) (Apache 2.0) running on CPU. It was chosen by benchmarking ten small open models (from Google, Microsoft, IBM, Alibaba, Liquid AI, and Hugging Face) on tool calling, then putting the finalists through a 20-request scored test of the real agent (typos, vague references, follow-ups, undo, chit-chat, and unsupported requests). Granite was the only model to pass every request. The model can be changed with `assistant_model` in `data/settings.json` (set it to `null` to turn the assistant off).
 *   **Custom LangChain chat model** (`src/core/local_chat_model.py`): LangChain's Hugging Face integration can't run agents on local models (it doesn't pass tools, parse tool calls, or accept tool results), so this class renders tools with the model's own chat template, parses its tool calls, and caches the attention state of the fixed system prompt so each request only processes new text (about 35% faster).
 *   **Reliability guards**: A small model sometimes picks the wrong action, assignment, or date, so every change is checked against the user's own words before it runs:
-    *   Dates are passed through as spoken ("next monday") and resolved in Python; if the message contains a date, that date wins.
-    *   A change only runs if the message asks for that kind of change ("rename X" can't turn into "mark X done"), and if the model picks the opposite action ("unmark" vs. "mark done"), the user's words win.
-    *   Assignment names are fuzzy-matched; if the user's words fit several assignments, or several assignments share the same name, it asks which one instead of guessing.
-    *   Questions ("is X done?") and bulk requests ("mark everything done") never change data.
+    *   Dates are passed through as spoken ("next monday") and resolved in Python; if the message contains a date, that date wins. A date the message doesn't mention, or one that isn't exact ("next month", "1.5 weeks"), is never saved; the assistant asks for it instead. In "a math quiz due Friday and an essay due Monday", each assignment gets its own date.
+    *   "Push it back a week" and "move it up 2 days" count from the assignment's current due date.
+    *   A change only runs if the message asks for that kind of change ("rename X" can't turn into "mark X done"), and if the model picks the opposite action ("unmark" vs. "mark done"), the user's words win. "I need to finish X", "X isn't quite done" and "I finished Y but not X" never mark X as done, and if it isn't clear whether something is finished ("I finished half of X", "if I pass, mark X done"), it asks.
+    *   Assignment names are fuzzy-matched; if the user's words fit several assignments, or several assignments share the same name, it asks which one instead of guessing. "The math quiz due Friday" or "the geometry math quiz" tells two with the same name apart. "Essay draft" is never taken to mean an assignment called "Essay".
+    *   Questions ("is X done?"), requests to see the list ("show me what's due Friday"), things you say not to do ("don't move X") and bulk requests ("mark everything done") never change data.
     *   Deleting needs a "yes" in the very next message, checked in code rather than by the model; any other reply cancels it.
-    *   Listings are filtered by what the user asked about ("today", "this week", "overdue", "chem").
+    *   Listings are filtered by what the user asked about ("today and tomorrow", "before friday", "this week", "overdue", "chem").
 
 **Supporting models and fallbacks**
 *   **Emotion Detection**: [`SamLowe/roberta-base-go_emotions`](https://huggingface.co/SamLowe/roberta-base-go_emotions) (MIT, trained on Google's GoEmotions dataset) adds an empathetic touch when a feeling is clearly expressed ("I'm so stressed", "finally finished it!").
@@ -91,7 +92,8 @@ Data Storage
 ------------
 *   User data such as assignments, settings, and chat history are stored locally in the `data/` directory (e.g., `assignments.json`, `settings.json`, `persistent_chat_log.json`).
 *   Assignments and chat history are written to a temporary file and then swapped in, so a crash or power loss mid-save can't leave a half-written file.
-*   If `assignments.json` exists but can't be loaded (for example it's locked by another program, has an unexpected encoding, or isn't a list of assignments), a copy is saved as `assignments.json.corrupted.<timestamp>`, the app shows an error, and it **won't save any changes** until the problem is fixed and the app is restarted, so your real file is never overwritten with an empty list.
+*   Only one copy of the app can run at a time, so two windows can't overwrite each other's changes. If the app can't check for another copy, it warns you and opens anyway.
+*   If `assignments.json` exists but can't be loaded (for example it's locked by another program, has an unexpected encoding, isn't a list of assignments, has a value of the wrong kind such as a priority that isn't text, or has two assignments with the same ID), a copy is saved as `assignments.json.corrupted.<timestamp>`, the app shows an error, and it **won't save any changes** until the problem is fixed and the app is restarted, so your real file is never overwritten with an empty list.
 *   If the chat history file is unreadable, it's backed up the same way (`persistent_chat_log.json.corrupted.<timestamp>`) and a new history is started.
 *   **Important**: This `data/` directory is included in `.gitignore` to prevent accidental committing of personal data.
 

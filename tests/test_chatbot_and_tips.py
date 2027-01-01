@@ -1,10 +1,13 @@
 import json
+import time
 from datetime import datetime, timedelta
 
 import pytest
 
 import src.core.chatbot as chatbot_module
+from src.core.assignment_manager import AssignmentManager
 from src.core.chatbot import Chatbot
+from src.core.data_handler import DataHandler
 from src.core.study_tips import StudyTipsGenerator
 from src.utils.helpers import PRIORITY_RANK, get_priority_color
 
@@ -213,3 +216,45 @@ def test_small_talk_cancels_a_pending_delete(tmp_path, monkeypatch):
 def test_most_pressing_prefers_priority_then_due_date(assignments):
     assert StudyTipsGenerator.most_pressing(assignments)['name'] == "Urgent thing"
     assert StudyTipsGenerator.most_pressing([assignments[0], assignments[2]])['name'] == "Due today"
+
+def test_overdue_work_is_not_described_as_upcoming():
+    def assignment(days):
+        return {'name': "Essay", 'class': "Art", 'due_date': due_in(days), 'priority': "Medium", 'difficulty': 5, 'completed': False}
+    overdue = "\n".join(StudyTipsGenerator.get_enhanced_study_tips([assignment(-30)] * 3, assignment(-30)))
+    assert "overdue" in overdue
+    assert "due very soon" not in overdue and "multiple assignments due soon" not in overdue
+    today = "\n".join(StudyTipsGenerator.get_enhanced_study_tips([assignment(0)] * 3, assignment(0)))
+    assert "due very soon" in today and "multiple assignments due soon" in today and "overdue" not in today
+
+def test_small_talk_check_is_fast_on_repeated_spaces():
+    start = time.perf_counter()
+    assert not chatbot_module.SMALL_TALK.fullmatch(("hi" + " " * 60) * 4 + "what is due?")
+    assert time.perf_counter() - start < 1
+    assert chatbot_module.SMALL_TALK.fullmatch("  hi" + " " * 60 + "there!  how are you? ")
+
+
+@pytest.mark.parametrize("days, counted", [(0, True), (6, True), (7, False)])
+def test_this_week_is_today_and_the_next_six_days(days, counted):
+    week = [{'name': "Essay", 'class': "Art", 'due_date': due_in(days), 'priority': "High", 'difficulty': 9, 'completed': False}] * 3
+    assert bool(StudyTipsGenerator.get_workload_warning(week)) is counted
+    tips = "\n".join(StudyTipsGenerator.get_enhanced_study_tips(week, week[0]))
+    assert ("multiple assignments due soon" in tips) is counted
+
+
+def test_tips_work_without_a_difficulty():
+    essay = {'name': "Essay", 'class': "Art", 'due_date': due_in(1), 'priority': "High", 'difficulty': None}
+    assert StudyTipsGenerator.get_enhanced_study_tips([essay], essay)
+    assert StudyTipsGenerator.get_workload_warning([essay]) == []
+
+
+@pytest.mark.parametrize("message", ["how\u2019s it going", "hey what\u2019s up"])
+def test_small_talk_with_a_curly_apostrophe(bot, message):
+    bot.assistant = FakeAssistant("SHOULD NOT BE USED", fail=True)
+    assert "doing well" in bot.get_response(message)[0]
+
+
+def test_fixed_commands_work_without_a_name(tmp_path):
+    (tmp_path / "assignments.json").write_text('[{"id": 1, "class": "Math", "priority": "High", "completed": false}]', encoding="utf-8")
+    bot = Chatbot(AssignmentManager(DataHandler(data_dir=tmp_path)), StudyTipsGenerator())
+    for message in ("list assignments", "priorities"):
+        assert "Untitled assignment" in bot.get_response(message)[0]

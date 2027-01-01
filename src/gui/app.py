@@ -1,4 +1,5 @@
 import tkinter as tk
+from datetime import datetime
 from tkinter import ttk, messagebox 
 
 # Core components
@@ -32,6 +33,8 @@ CURATED_THEMES_LIST = [
     ("Dark - Solar", "solar"),
     ("Dark - Superhero", "superhero"),
 ]
+
+DAY_CHECK_MS = 60 * 1000 # How often to check whether a new day has started
 
 class HomeworkTrackerApp:
     """Main application class for the Homework Tracker."""
@@ -73,6 +76,8 @@ class HomeworkTrackerApp:
         self._setup_styles()  # ttkbootstrap handles much of this via the Window's theme
         self._create_main_widgets()
         self.refresh_themed_widgets()
+        self._shown_date = datetime.now().date()
+        self.root.after(DAY_CHECK_MS, self._check_for_new_day)
 
     def _setup_styles(self):
         """Configures application's visual style. ttkbootstrap handles the base theme.
@@ -216,7 +221,7 @@ class HomeworkTrackerApp:
         assignment_id = assignment_obj.get('id')
         assignment_name = assignment_obj.get('name', 'the selected assignment')
 
-        if not assignment_id:
+        if assignment_id in (None, ""):
             messagebox.showerror("Delete Error", "Cannot delete assignment: ID missing.", parent=self.root)
             return
 
@@ -232,7 +237,7 @@ class HomeworkTrackerApp:
     def handle_set_completion_request(self, assignment_obj, completed):
         """Handles request to mark an assignment complete/incomplete. Expects assignment_obj with 'id'."""
         assignment_id = assignment_obj.get('id')
-        if not assignment_id:
+        if assignment_id in (None, ""):
             messagebox.showerror("Error", "Cannot update completion: ID missing.", parent=self.root)
             return
 
@@ -244,6 +249,17 @@ class HomeworkTrackerApp:
             err_msg = message if message else "Failed to update completion status."
             messagebox.showerror("Error", err_msg, parent=self.root)
         self.refresh_all_tabs() # Always refresh
+
+    def _check_for_new_day(self):
+        self._refresh_when_day_changes()
+        self.root.after(DAY_CHECK_MS, self._check_for_new_day)
+
+    def _refresh_when_day_changes(self):
+        """Redraws the tabs after midnight, so yesterday's work isn't still shown as due today."""
+        today = datetime.now().date()
+        if today != self._shown_date:
+            self._shown_date = today
+            self.refresh_all_tabs()
 
     def refresh_all_tabs(self):
         """Calls a data refresh method on each tab instance if it exists."""

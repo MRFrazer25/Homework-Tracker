@@ -31,7 +31,12 @@ class StudyTipsGenerator:
         current_due_date = current_assignment.get('due_date')
         if current_due_date and isinstance(current_due_date, datetime):
             days_until_due = (current_due_date - datetime.now()).days
-            if days_until_due <= 2: # Due in 0, 1, or 2 days
+            if days_until_due < 0:
+                tips.extend([
+                    "This assignment is overdue. Hand in what you can as soon as possible.",
+                    "Ask your teacher whether late work is accepted before spending more time on it."
+                ])
+            elif days_until_due <= 2: # Due in 0, 1, or 2 days
                 tips.extend([
                     "This assignment is due very soon! Focus on completing essential parts first.",
                     "Set specific completion milestones for today and tomorrow.",
@@ -45,7 +50,7 @@ class StudyTipsGenerator:
                 ])
         
         # Difficulty-based tips
-        difficulty = current_assignment.get('difficulty', 0)
+        difficulty = current_assignment.get('difficulty') or 0
         if difficulty > 7:
             tips.extend([
                 "Break this challenging assignment into smaller, manageable tasks.",
@@ -120,7 +125,8 @@ class StudyTipsGenerator:
             due_this_week_count = sum(
                 1 for a in assignments 
                 if a.get('due_date') and isinstance(a.get('due_date'), datetime) and
-                   (a.get('due_date') - datetime.now()).days <= 7 and
+                   a.get('due_date') >= datetime.now() and
+                   (a.get('due_date').date() - datetime.now().date()).days < 7 and  # Today and the next 6 days
                    not a.get('completed', False)
             )
             if due_this_week_count >= 3:
@@ -157,7 +163,7 @@ class StudyTipsGenerator:
             if not a.get('completed', False) and 
                a.get('due_date') and isinstance(a.get('due_date'), datetime) and
                a.get('due_date').date() >= today and 
-               (a.get('due_date').date() - today).days <= 7 
+               (a.get('due_date').date() - today).days < 7  # Today and the next 6 days, like the dashboard
         ]
         
         warnings = []
@@ -170,14 +176,14 @@ class StudyTipsGenerator:
                 f"You have {high_priority_count} high-priority assignments due this week!"
             )
         
-        high_difficulty_count = sum(1 for a in active_week_assignments if a.get('difficulty', 0) >= 8)
+        high_difficulty_count = sum(1 for a in active_week_assignments if (a.get('difficulty') or 0) >= 8)
         if high_difficulty_count >= 2:
             warnings.append(
                 f"You have {high_difficulty_count} challenging (difficulty 8+) assignments this week!"
             )
         
         total_estimated_hours = sum(
-            a.get('difficulty', 0) * HOURS_PER_DIFFICULTY_POINT
+            (a.get('difficulty') or 0) * HOURS_PER_DIFFICULTY_POINT
             for a in active_week_assignments
         )
         
