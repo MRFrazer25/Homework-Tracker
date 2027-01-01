@@ -14,14 +14,16 @@ class AddAssignmentDialog(tk.Toplevel):
         Args:
             parent: The parent widget.
             app_callbacks: Dictionary of callbacks to the main application.
-            assignment_to_edit (dict, optional): Assignment data to pre-fill for editing.
+            assignment_to_edit (dict, optional): Assignment data to pre-fill for editing. Fields that aren't
+                edited keep these values, even ones the form can't show exactly (e.g. a time of day).
         """
         super().__init__(parent)
         self.transient(parent) # Ensure dialog stays on top of its parent.
         self.grab_set() # Make the dialog modal.
         
         self.app_callbacks = app_callbacks
-        self.assignment_to_edit = assignment_to_edit
+        # A copy, because the assistant can change the assignment while the dialog is open
+        self.assignment_to_edit = dict(assignment_to_edit) if assignment_to_edit else None
         self.result = None # Stores the assignment data if saved.
 
         self.title("Add New Assignment" if not assignment_to_edit else "Edit Assignment")
@@ -35,6 +37,7 @@ class AddAssignmentDialog(tk.Toplevel):
         # Due date will be handled by DateEntry directly
 
         due_date_initial = datetime.now().date() # Default to today's date object
+        due_date_unknown = False
 
         if assignment_to_edit:
             self.name_var.set(assignment_to_edit.get("name", ""))
@@ -51,15 +54,20 @@ class AddAssignmentDialog(tk.Toplevel):
                     try:
                         due_date_initial = datetime.strptime(due_date_val, '%Y-%m-%d').date()
                     except ValueError:
-                        pass # Keep default if parsing fails
+                        due_date_unknown = True
             elif isinstance(due_date_val, datetime):
                 due_date_initial = due_date_val.date()
             elif isinstance(due_date_val, date):
                 due_date_initial = due_date_val
+            else:
+                due_date_unknown = True
         
         self.due_date_initial_val = due_date_initial # Store for DateEntry
 
         self._setup_form_ui()
+        if due_date_unknown:
+            self.due_date_entry.entry.delete(0, "end")  # Showing today would look like that's the due date
+        self._shown_due_date = self.due_date_entry.entry.get()
         
         self.protocol("WM_DELETE_WINDOW", self._on_cancel) # Handle window close button.
         
@@ -161,7 +169,10 @@ class AddAssignmentDialog(tk.Toplevel):
         try:
             # Parse the raw text (rather than get_date()) so a mistyped date is reported instead of silently replaced
             due_date_str = self.due_date_entry.entry.get()
-            due_date_obj = datetime.strptime(due_date_str, DATE_FORMAT).date()
+            if self.assignment_to_edit and due_date_str == self._shown_due_date:
+                due_date = self.assignment_to_edit.get("due_date")
+            else:
+                due_date = datetime.combine(datetime.strptime(due_date_str, DATE_FORMAT).date(), DUE_TIME) # Due at the end of the chosen day
         except ValueError:
             messagebox.showerror("Validation Error", f"Invalid due date: {due_date_str}. Please use YYYY-MM-DD.", parent=self)
             self.due_date_entry.focus_set()
@@ -170,7 +181,7 @@ class AddAssignmentDialog(tk.Toplevel):
         self.result = {
             "name": name,
             "class": klass,
-            "due_date": datetime.combine(due_date_obj, DUE_TIME), # Due at the end of the chosen day
+            "due_date": due_date,
             "priority": priority,
             "difficulty": difficulty,
             "completed": self.completed_var.get()
@@ -237,7 +248,8 @@ class AssignmentsTab(ttk.Frame):
             columns=("ID", "Name", "Class", "Due Date", "Priority", "Difficulty", "Status"), 
             displaycolumns=("Name", "Class", "Due Date", "Priority", "Difficulty", "Status"), 
             show="headings",
-            style="Assignments.Treeview"
+            style="Assignments.Treeview",
+            selectmode="browse" # The buttons act on one assignment, so only one can be highlighted
         )
         self.assignments_tree.heading("Name", text="Assignment Name")
         self.assignments_tree.heading("Class", text="Class")
@@ -316,7 +328,7 @@ class AssignmentsTab(ttk.Frame):
 
             # Filter by search term (name or class)
             if (search_term in assignment.get('name', '').lower() or
-                search_term in assignment.get('class', '').lower()):
+                search_term in (assignment.get('class') or '').lower()):
                 
                 completed_status = "Complete" if assignment.get('completed', False) else "Incomplete"
                 difficulty_display = f"{assignment.get('difficulty', '-')}/10"
@@ -357,12 +369,13 @@ class AssignmentsTab(ttk.Frame):
         self._edit_selected_assignment()
 
     def _get_selected_assignment_object(self):
-        """Helper to get the full assignment object for the currently focused treeview item."""
-        selected_item_iid = self.assignments_tree.focus()
-        if not selected_item_iid:
+        """Helper to get the full assignment object for the selected treeview item."""
+        selection = self.assignments_tree.selection()
+        if not selection:
             # Parent this info message to the top-level window for consistency
             messagebox.showinfo("Action", "Please select an assignment first.", parent=self.winfo_toplevel())
             return None
+        selected_item_iid = selection[0]
         
         for assignment in self.get_assignments():
             if str(assignment.get('id')) == str(selected_item_iid):
@@ -414,6 +427,7 @@ class AssignmentsTab(ttk.Frame):
         if not selected_assignment_obj: # Helper already told the user to select one
             return
 
+        before_edit = dict(selected_assignment_obj)
         # The AddAssignmentDialog is reused for editing
         dialog = AddAssignmentDialog(self, self.app_callbacks, assignment_to_edit=selected_assignment_obj)
         
@@ -427,8 +441,11 @@ class AssignmentsTab(ttk.Frame):
                 messagebox.showerror("Edit Error", "Failed to edit assignment: ID was missing.", parent=self)
                 return
 
+            # Only send what was edited, so a change the chatbot made while the dialog was open isn't undone
+            changes = {key: value for key, value in dialog.result.items()
+                       if key == 'id' or value != before_edit.get(key)}
             if self.app_callbacks and 'edit_assignment' in self.app_callbacks:
-                self.app_callbacks['edit_assignment'](dialog.result)
+                self.app_callbacks['edit_assignment'](changes)
             else:
                 messagebox.showerror("Error", "Edit callback not configured.", parent=self)
         # If dialog.result is None, user cancelled, so do nothing

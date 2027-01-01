@@ -36,3 +36,10 @@ def test_plain_text_reply():
 def test_malformed_tool_call_is_not_executed():
     _, calls = parse_tool_calls('<tool_call>{"name": broken json</tool_call>')
     assert calls == []
+
+
+def test_cut_off_tool_call_runs_none_of_them():
+    complete = tool_call("mark_complete", {"assignment_name": "essay"})
+    _, calls = parse_tool_calls(complete + '\n<tool_call>\n{"name": "mark_complete", "argum')
+    assert calls == []
+    assert len(parse_tool_calls(complete + complete)[1]) == 2

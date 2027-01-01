@@ -35,6 +35,8 @@ class DataHandler:
                 assignments = json.load(f)
             if not isinstance(assignments, list) or not all(isinstance(a, dict) for a in assignments):
                 raise ValueError("the file does not contain a list of assignments")
+            self._fix_text_values(assignments)
+            self._check_records(assignments)
         except FileNotFoundError:
             self.load_error = None
             return []
@@ -49,12 +51,16 @@ class DataHandler:
                 try:
                     assignment['due_date'] = datetime.strptime(assignment['due_date'], '%Y-%m-%d %H:%M:%S')
                 except ValueError:
-                    # Try older format if migration is needed, or log error
-                    try:
-                        assignment['due_date'] = datetime.strptime(assignment['due_date'], '%Y-%m-%d %H:%M')
-                    except ValueError:
-                        print(f"Warning: Could not parse due_date '{assignment['due_date']}' for assignment '{assignment.get('name')}'. Setting to None.")
-                        assignment['due_date'] = None 
+                    # Try the older format and a date without a time
+                    for date_format in ('%Y-%m-%d %H:%M', '%Y-%m-%d'):
+                        try:
+                            assignment['due_date'] = datetime.strptime(assignment['due_date'], date_format)
+                            break
+                        except ValueError:
+                            pass
+                    else:
+                        # Kept as text, so the next save doesn't erase it. The app treats it as having no due date
+                        print(f"Warning: Could not parse due_date '{assignment['due_date']}' for assignment '{assignment.get('name')}'.")
             # Older versions saved due dates at midnight, which made them look overdue all day.
             if isinstance(assignment.get('due_date'), datetime) and assignment['due_date'].time() == time(0, 0):
                 assignment['due_date'] = datetime.combine(assignment['due_date'].date(), DUE_TIME)
@@ -65,9 +71,39 @@ class DataHandler:
                      try: # Fallback if microseconds are not present
                         assignment['date_added'] = datetime.strptime(assignment['date_added'], '%Y-%m-%d %H:%M:%S')
                      except ValueError:
-                        print(f"Warning: Could not parse date_added '{assignment['date_added']}' for assignment '{assignment.get('name')}'. Setting to None.")
-                        assignment['date_added'] = None
+                        print(f"Warning: Could not parse date_added '{assignment['date_added']}' for assignment '{assignment.get('name')}'.")
         return assignments
+
+    @staticmethod
+    def _fix_text_values(assignments):
+        """Converts values another program or a hand edit saved as text: any text counts as true, even "false"."""
+        for assignment in assignments:
+            completed, difficulty = assignment.get('completed'), assignment.get('difficulty')
+            if isinstance(completed, str) and completed.strip().lower() in ("true", "false"):
+                assignment['completed'] = completed.strip().lower() == "true"
+            if isinstance(difficulty, str) and difficulty.strip() in [str(n) for n in range(1, 11)]:
+                assignment['difficulty'] = int(difficulty)
+
+    @staticmethod
+    def _check_records(assignments):
+        """Raises ValueError for records the app can't show, which would otherwise crash it at startup."""
+        seen_ids = set()
+        for number, assignment in enumerate(assignments, start=1):
+            if not isinstance(assignment.get('name', ''), str):
+                raise ValueError(f"assignment number {number} in the file has a name that isn't text")
+            for field in ('class', 'priority'):
+                if not isinstance(assignment.get(field), (str, type(None))):
+                    raise ValueError(f"assignment number {number} in the file has a {field} that isn't text")
+            if not isinstance(assignment.get('difficulty'), (int, float, type(None))):
+                raise ValueError(f"assignment number {number} in the file has a difficulty that isn't a number")
+            if not isinstance(assignment.get('completed'), (bool, int, type(None))):
+                raise ValueError(f"assignment number {number} in the file has a completed value that isn't true or false")
+            if assignment.get('id') in (None, ""):
+                continue
+            assignment_id = str(assignment['id'])
+            if assignment_id in seen_ids:
+                raise ValueError(f"assignment number {number} in the file has the same id ({assignment_id}) as another one")
+            seen_ids.add(assignment_id)
 
     def _refuse_saving_after_load_failure(self, error):
         # Copied rather than renamed: a file another program has locked often can't be moved

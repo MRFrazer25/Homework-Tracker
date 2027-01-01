@@ -33,11 +33,15 @@ def parse_tool_calls(text):
     <tool_call>{"name": ..., "arguments": {...}}</tool_call> (arguments may also be a JSON string).
 
     Returns:
-        tuple: (visible_text, [(name, args), ...]); no calls are returned if any of them is malformed.
+        tuple: (visible_text, [(name, args), ...]); no calls are returned if any of them is malformed
+        or cut off, so a request for two changes is never half done without saying so.
     """
     calls = []
+    blobs = re.findall(r"<tool_call>\s*(.*?)\s*</tool_call>", text, re.S)
     try:
-        for blob in re.findall(r"<tool_call>\s*(.*?)\s*</tool_call>", text, re.S):
+        if len(blobs) != text.count("<tool_call>"):
+            raise ValueError("a tool call was cut off")
+        for blob in blobs:
             data = json.loads(blob)
             for item in data if isinstance(data, list) else [data]:
                 args = item.get("arguments", item.get("parameters", {}))
