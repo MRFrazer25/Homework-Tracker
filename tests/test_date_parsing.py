@@ -175,3 +175,15 @@ def test_two_amounts_together_are_not_cut_short(message):
 ])
 def test_weekday_in_front_of_day_first_date(message, expected):
     assert [parse_date(p, today=date(2026, 9, 30)) for p in find_date_phrases(message)] == [expected]
+
+
+@pytest.mark.parametrize("text", ["10/5/202", "10/5/226", "0226-10-05", "10/5/1927", "10/5/2207", "the day after 10/5/202"])
+def test_year_typos_are_not_understood(text):
+    """Replies don't show the year, so "10/5/202" saved in the year 202 looked right."""
+    assert find_date_phrases(f"due {text}") == [text]
+    assert parse_date(text, today=date(2026, 9, 30)) is None
+
+
+def test_a_few_years_away_is_still_understood():
+    assert parse_date("10/5/2031", today=date(2026, 9, 30)) == date(2031, 10, 5)
+    assert parse_date("9/1/2024", today=date(2026, 9, 30)) == date(2024, 9, 1)

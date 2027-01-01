@@ -59,6 +59,8 @@ _RATING_AFTER = re.compile(r" difficult", re.IGNORECASE)
 
 # Within this many days in the past, a month/day without a year means this year ("it was due oct 1")
 RECENT_PAST_DAYS = 14
+# A year further away than this is a typo ("10/5/202", "10/5/2207"), and replies don't show the year
+MAX_YEARS_AWAY = 10
 
 
 def find_date_phrases(text):
@@ -115,7 +117,10 @@ def _upcoming(year, month, day, today):
 def parse_date(text, today=None):
     """Resolves a date phrase (see _parse_date), or returns None if it isn't recognised or is out of range."""
     try:
-        return _parse_date(text, today)
+        found = _parse_date(text, today)
+        if found and abs(found.year - (today or date.today()).year) > MAX_YEARS_AWAY:
+            return None
+        return found
     except (OverflowError, ValueError):  # "in 9999999999 days"
         return None
 

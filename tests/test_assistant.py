@@ -201,3 +201,15 @@ def test_date_far_out_of_range_changes_nothing_else_and_is_explained(manager):
     ])
     reply, changed = assistant.respond("mark hw #1 done and move the lab report to in 9999999999 days")
     assert changed and "Marked 'hw #1' as done." in reply and "couldn't understand the date" in reply
+
+
+def test_year_typo_asks_for_the_date_again(manager):
+    before = [dict(a) for a in manager.get_assignments()]
+    assistant, _ = make_assistant(manager, [
+        AIMessage("", tool_calls=[call("add_assignment", name="essay", class_name="Biology", due_date="10/5/202")]),
+        AIMessage("", tool_calls=[call("reschedule", assignment_name="lab report", new_due_date="10/5/202")]),
+    ])
+    for message in ("add an essay for biology due 10/5/202", "move the lab report to 10/5/202"):
+        reply, changed = assistant.respond(message)
+        assert not changed and "date" in reply.lower()
+    assert manager.get_assignments() == before

@@ -1,6 +1,8 @@
 """Headless smoke test: build the real window, add an assignment, check the Assignments tab."""
 
+import json
 from datetime import datetime, timedelta
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -296,3 +298,25 @@ def test_selected_chat_session_is_readable(isolated_app, monkeypatch, primary, t
     dialog.on_theme_changed(False)
     assert dialog.sessions_listbox.cget("selectforeground") == text
     dialog.destroy()
+
+
+@pytest.mark.parametrize("saved, used", [("no-such-theme", "litera"), ("darkly", "darkly")])
+def test_unknown_saved_theme_falls_back_to_the_default(isolated_app, monkeypatch, saved, used):
+    import main
+    _, root, tmp_path = isolated_app
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(json.dumps({"theme": saved}), encoding="utf-8")
+    opened = []
+
+    def only_one_window(themename):  # Like ttkbootstrap, which refuses a second one even if the first failed
+        opened.append(themename)
+        assert len(opened) == 1
+        root.style.theme_use(themename)
+        return root
+    monkeypatch.setattr(main.ttkbs, "Window", only_one_window)
+    monkeypatch.setattr(main.single_instance, "acquire", lambda: 1)
+    started = []
+    monkeypatch.setattr(main, "HomeworkTrackerApp", lambda window, settings: started.append(settings) or MagicMock())
+    main.main()
+    assert started == [{"theme": used}]
+    assert json.loads(settings_file.read_text(encoding="utf-8")) == {"theme": used}
