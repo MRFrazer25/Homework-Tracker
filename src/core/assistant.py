@@ -7,8 +7,9 @@ from langchain.agents import create_agent
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.errors import GraphRecursionError
 
-from src.core.assistant_tools import ACTION_WORDS, UNDO_WORDS, AssistantTools
+from src.core.assistant_tools import ACTION_WORDS, AssistantTools
 from src.core.local_chat_model import LocalChatModel
+from src.core.request_wording import LISTING_REQUEST
 from src.utils.settings_manager import DEFAULT_ASSISTANT_MODEL, DEFAULT_ASSISTANT_REVISION
 
 # Kept constant so the model's KV cache for it can be reused on every request.
@@ -25,8 +26,8 @@ SYSTEM_PROMPT = (
 HISTORY_EXCHANGES = 2
 # Cap on agent graph steps per request (each model call and tool round is a couple of steps)
 MAX_AGENT_STEPS = 8
-# Requests to see the list rather than change it ("show me what's due friday")
-LISTING_REQUEST = re.compile(r"^\s*(show|list|see|view|display|tell me|give me)\b", re.IGNORECASE)
+# Replies to "Delete X?" that sound like agreement but aren't the clear "yes" a delete needs
+UNCLEAR_YES = re.compile(r"\s*(ok(ay)?|cool|nice|fine|alright|got it)[\s.!]*", re.IGNORECASE)
 
 
 class Assistant:
@@ -49,7 +50,11 @@ class Assistant:
 
     def confirm_pending(self, user_input):
         """Resolves a delete waiting for confirmation (handled in code, never by the model). See AssistantTools."""
+        was_pending = bool(self.tools.pending_deletes)
         result = self.tools.confirm_pending(user_input)
+        if not result and was_pending and UNCLEAR_YES.fullmatch(user_input):
+            result = ("I haven't deleted anything, because that wasn't a clear 'yes'. To delete it, ask me again "
+                      "and reply 'yes'.", False)
         if result:
             self.last_used_tools = False
         return result
@@ -66,8 +71,8 @@ class Assistant:
         said = self.tools.user_message
         if self.tools._refuse_change() or LISTING_REQUEST.match(said):
             return False
-        return bool(UNDO_WORDS.search(said)) or any(
-            ACTION_WORDS[kind].search(said) for kind in ("complete", "reschedule", "rename", "delete"))
+        return any(self.tools._asked_for(kind) for kind in ("complete", "undo", "rename", "delete")) or bool(
+            ACTION_WORDS["reschedule"].search(said) and self.tools._asked_for("reschedule"))
 
     @staticmethod
     def _tried_a_change(new_messages):
@@ -79,8 +84,14 @@ class Assistant:
         list_tool = next(t for t in self.tool_list if t.name == "list_assignments")
         args = {"only_incomplete": False}
         call_id = f"call_{uuid.uuid4().hex[:12]}"
+        # The full list: in "push my lab to tomorrow", the date isn't a filter
+        said, self.tools.user_message = self.tools.user_message, ""
+        try:
+            listing = list_tool.invoke(args)
+        finally:
+            self.tools.user_message = said
         return [AIMessage("", tool_calls=[{"name": list_tool.name, "args": args, "id": call_id, "type": "tool_call"}]),
-                ToolMessage(list_tool.invoke(args), tool_call_id=call_id, name=list_tool.name)]
+                ToolMessage(listing, tool_call_id=call_id, name=list_tool.name)]
 
     def respond(self, user_input):
         """
@@ -107,7 +118,16 @@ class Assistant:
         except GraphRecursionError:
             # The model kept calling tools without finishing; keep the history as it was
             self.last_used_tools = False
+            self.tools.pending_deletes = []  # The user never saw the question, so a "yes" can't be about it
             return "Sorry, I got stuck on that one. Could you try rephrasing it?", self.tools.data_changed
+        except Exception as e:
+            self.tools.pending_deletes = []
+            if not self.tools.data_changed:
+                raise  # Nothing was changed, so the chatbot can answer some other way
+            print(f"Assistant error after a change was saved: {e}")
+            self.last_used_tools = False
+            return ("Something went wrong partway through. Some of what you asked for was saved, so please check your "
+                    "assignments before trying again."), True
 
         # Tools return their result directly; join the successful ones in order. Tool errors (an unknown tool or
         # bad arguments) are for the model, not the user, so fall back to the model's text or a plain apology.

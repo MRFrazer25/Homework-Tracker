@@ -42,6 +42,7 @@ coverage.xml
 *.cover
 .hypothesis/
 .pytest_cache/
+.ruff_cache/
 
 # Translations
 *.mo
@@ -89,6 +90,8 @@ celerybeat.pid
 
 # Environments
 .env
+.env.*
+!.env.example
 .venv
 env/
 venv/
@@ -148,3 +151,8 @@ credentials/
 
 # Local-only evaluation scripts (not published)
 evals/
+
+# Claude Code (personal files)
+CLAUDE.md
+CLAUDE.local.md
+.claude/

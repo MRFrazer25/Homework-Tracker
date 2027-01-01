@@ -43,9 +43,10 @@ TOOL_REPLY_EMOTIONS = {"sadness", "anger", "fear"}
 HELP_REQUEST = re.compile(r"\s*(help|\?|commands|what can you do)\s*[.!?]*\s*", re.IGNORECASE)
 
 # Pure small talk gets a friendly reply without involving the agent, which could otherwise act on old context
-_SMALL_TALK_PHRASE = (r"(hi|hey|hello|yo|sup|good (morning|afternoon|evening)|how('?s| is) it going|how are (you|u)"
-                      r"|what'?s up|thanks?( you)?|thank u|thx|ty|bye|goodbye|see (you|ya)( later)?|cool|ok(ay)?|nice)")
-SMALL_TALK = re.compile(rf"(\s*{_SMALL_TALK_PHRASE}\s*(there|so much|a lot|man|bro|dude)?[\s!.,?]*)+", re.IGNORECASE)
+_SMALL_TALK_PHRASE = (r"(hi|hey|hello|yo|sup|good (morning|afternoon|evening)|how(['\u2019]?s| is) it going|how are (you|u)"
+                      r"|what['\u2019]?s up|thanks?( you)?|thank u|thx|ty|bye|goodbye|see (you|ya)( later)?|cool|ok(ay)?|nice)")
+# Each gap can only be matched one way; otherwise a message with long runs of spaces could stall the app
+SMALL_TALK = re.compile(rf"\s*({_SMALL_TALK_PHRASE}(\s*(there|so much|a lot|man|bro|dude))?[\s!.,?]*)+", re.IGNORECASE)
 
 # Keyword regex -> command, used for fixed commands while the assistant loads or if it's disabled. Checked in order.
 KEYWORD_INTENTS = [
@@ -172,7 +173,7 @@ class Chatbot:
             return "You're welcome!"
         if re.search(r"\b(bye|goodbye|see (you|ya))\b", lowered):
             return "Goodbye! Good luck with your work!"
-        if re.search(r"\b(how('?s| is) it going|how are (you|u)|what'?s up)\b", lowered):
+        if re.search(r"\b(how(['\u2019]?s| is) it going|how are (you|u)|what['\u2019]?s up)\b", lowered):
             return "I'm doing well, thanks for asking! What can I help you with?"
         if re.search(r"\b(hi|hey|hello|yo|sup|good (morning|afternoon|evening))\b", lowered):
             return "Hey! How can I help with your assignments today?"

@@ -1,4 +1,5 @@
 import functools
+import re
 import threading
 from datetime import datetime
 from .data_handler import DataHandler # Assuming DataHandler is in the same directory
@@ -14,6 +15,9 @@ def _synchronized(method):
 
 class AssignmentManager:
     """Manages CRUD operations for assignments."""
+    # Fields an edit can set even if the record (from an older or hand-edited file) doesn't have them yet
+    EDITABLE_FIELDS = {'name', 'class', 'due_date', 'priority', 'difficulty', 'completed'}
+
     def __init__(self, data_handler: DataHandler):
         """
         Initializes the AssignmentManager.
@@ -25,10 +29,19 @@ class AssignmentManager:
         self._lock = threading.RLock()
         self.assignments = self.data_handler.load_assignments()
         self._last_id = self._calculate_last_id()
+        for assignment in self.assignments:
+            if assignment.get('id') in (None, ""):  # Every tab finds assignments by ID
+                assignment['id'] = self._generate_id()
+            # A hand-edited file can have these as null or leave out the name. Without a null field, every tab uses its default
+            for field in ('class', 'priority', 'difficulty', 'completed'):
+                if field in assignment and assignment[field] is None:
+                    del assignment[field]
+            assignment.setdefault('name', "Untitled assignment")
 
     def _calculate_last_id(self):
         """Calculates the last used ID from loaded assignments."""
-        return max((a['id'] for a in self.assignments if isinstance(a.get('id'), int)), default=0)
+        # IDs are compared as text, so "1" counts too: a new ID must not match it
+        return max((int(a['id']) for a in self.assignments if re.fullmatch(r"[0-9]{1,4000}", str(a.get('id')))), default=0)
 
     def _generate_id(self):
         """Generates a new unique ID for an assignment."""
@@ -136,7 +149,7 @@ class AssignmentManager:
                     return False, "Error: Invalid difficulty value."
                 if not (1 <= value <= 10):
                     return False, "Error: Difficulty must be between 1 and 10."
-            elif key not in assignment_to_update: # Ensure key is valid for assignment model
+            elif key not in self.EDITABLE_FIELDS and key not in assignment_to_update:
                 continue
             changes[key] = value
 
@@ -168,6 +181,20 @@ class AssignmentManager:
                 self.assignments.append(assignment_to_delete) # Rollback remove if save fails
                 return False, "Error: Failed to save assignments after deletion."
         return False, f"Error: Assignment with ID '{assignment_id}' not found for deletion."
+
+    @_synchronized
+    def delete_if_unchanged(self, copies):
+        """
+        Deletes the assignments these copies were made from, unless any of them has changed since.
+        Checking and deleting happen under one lock, so an edit can't slip in between and be lost.
+
+        Returns:
+            tuple: (changed, names of the deleted assignments)
+        """
+        current = [self.get_assignment_by_id(copy['id']) for copy in copies]
+        if any(now and now != copy for now, copy in zip(current, copies)):
+            return True, []
+        return False, [copy['name'] for copy in copies if self.delete_assignment(copy['id'])[0]]
 
     @_synchronized
     def toggle_completion(self, assignment_id):

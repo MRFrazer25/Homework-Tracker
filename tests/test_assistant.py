@@ -141,3 +141,63 @@ def test_delete_flow_through_the_agent(manager):
     assert assistant.respond("yes") == ("Deleted 'hw #1'.", True)
     assert len(model.seen) == 1  # The confirmation never went to the model
     assert [a['name'] for a in manager.get_assignments()] == ["lab report"]
+
+@pytest.mark.parametrize("message", ["ok", "okay!", "cool"])
+def test_ok_to_a_delete_says_nothing_was_deleted(manager, message):
+    # "ok" isn't a clear yes, so it cancels, but "Got it!" sounded like the assignment was gone
+    assistant, _ = make_assistant(manager, [AIMessage("", tool_calls=[call("delete_assignment", assignment_name="hw #1")])])
+    assert assistant.confirm_pending(message) is None  # Nothing to confirm
+    assistant.respond("delete hw #1")
+    reply, changed = assistant.confirm_pending(message)
+    assert "haven't deleted" in reply and not changed
+    assert len(manager.get_assignments()) == 2
+    assert assistant.confirm_pending("yes") is None
+
+
+def test_list_shown_for_a_second_try_has_every_assignment(manager):
+    # The date is where it should move to, so it must not filter the list the model picks from
+    assistant, model = make_assistant(manager, [
+        AIMessage("", tool_calls=[call("list_assignments")]),
+        AIMessage("", tool_calls=[call("reschedule", assignment_name="lab report", new_due_date="tomorrow")]),
+    ])
+    reply, _ = assistant.respond("push my lab to tomorrow")
+    assert reply == "Moved 'lab report' to Thu Oct 1."
+    listing = model.seen[1][-1].content
+    assert "hw #1" in listing and "lab report" in listing
+
+
+def test_failure_after_a_saved_change_is_reported(manager, monkeypatch):
+    assistant, _ = make_assistant(manager, [
+        AIMessage("", tool_calls=[call("mark_complete", assignment_name="hw #1")]),
+    ])
+
+    def save_then_crash(messages, config):
+        assistant.tools.user_message = "mark hw #1 done and move the lab report to friday"
+        next(t for t in assistant.tool_list if t.name == "mark_complete").invoke({"assignment_name": "hw #1"})
+        raise RuntimeError("model crashed")
+    monkeypatch.setattr(assistant, "agent", type("Agent", (), {"invoke": staticmethod(save_then_crash)}))
+    reply, changed = assistant.respond("mark hw #1 done and move the lab report to friday")
+    assert changed and "was saved" in reply
+    assert manager.get_assignments()[0]['completed']
+
+
+def test_failure_drops_a_delete_question_the_user_never_saw(manager, monkeypatch):
+    assistant, _ = make_assistant(manager, [])
+
+    def ask_then_crash(messages, config):
+        next(t for t in assistant.tool_list if t.name == "delete_assignment").invoke({"assignment_name": "hw #1"})
+        raise RuntimeError("model crashed")
+    monkeypatch.setattr(assistant, "agent", type("Agent", (), {"invoke": staticmethod(ask_then_crash)}))
+    with pytest.raises(RuntimeError):  # Nothing was changed, so the chatbot falls back to its classic replies
+        assistant.respond("delete hw #1")
+    assert assistant.confirm_pending("yes") is None
+    assert len(manager.get_assignments()) == 2
+
+
+def test_date_far_out_of_range_changes_nothing_else_and_is_explained(manager):
+    assistant, _ = make_assistant(manager, [
+        AIMessage("", tool_calls=[call("mark_complete", assignment_name="hw #1"),
+                                  call("reschedule", assignment_name="lab report", new_due_date="in 9999999999 days")]),
+    ])
+    reply, changed = assistant.respond("mark hw #1 done and move the lab report to in 9999999999 days")
+    assert changed and "Marked 'hw #1' as done." in reply and "couldn't understand the date" in reply
